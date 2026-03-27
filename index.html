@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>碎磚者：極限彈簧版</title>
+    <style>
+        body { background: #000; display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 100vh; margin: 0; color: white; font-family: 'Segoe UI', Arial, sans-serif; overflow: hidden; }
+        
+        #game-container { position: relative; width: 800px; height: 700px; transition: transform 0.05s linear; }
+        
+        /* 畫布：確保寬度絕對是 800 */
+        canvas { background: #050505; border: 4px solid #333; display: block; box-sizing: border-box; }
+
+        /* UI 層次设定 */
+        #ui-layer { position: absolute; inset: 0; pointer-events: none; display: flex; align-items: center; justify-content: center; z-index: 2; }
+        #floating-text { font-size: 70px; font-weight: 900; opacity: 0; transition: 0.1s; text-shadow: 0 0 20px rgba(255,255,255,0.8); }
+        .pop-text { opacity: 1 !important; transform: scale(1.2); }
+
+        /* 頂部數據列：修正 CSS 對齊問題 */
+        #stats-bar { 
+            width: 800px; height: 50px; display: flex; justify-content: space-between; align-items: center; 
+            padding: 0 20px; background: #111; border: 2px solid #333; 
+            border-bottom: none; box-sizing: border-box; /* 關鍵：確保 padding 不會撐大寬度 */
+        }
+        
+        #menu { position: absolute; inset: 0; background: rgba(0,0,0,0.9); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 10; }
+        button { padding: 18px 50px; font-size: 24px; cursor: pointer; background: #e74c3c; color: white; border: none; border-radius: 8px; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div id="stats-bar">
+    <div id="scoreDisplay">分數: 0</div>
+    <div id="speedVal">球速: 100%</div>
+</div>
+
+<div id="game-container">
+    <canvas id="gameCanvas" width="800" height="700"></canvas>
+    
+    <div id="ui-layer">
+        <div id="floating-text">PERFECT!</div>
+    </div>
+
+    <div id="menu">
+        <h1>碎磚者：無限極速</h1>
+        <p>連續碰撞永久提升球速</p>
+        <p>兩側紫色區域為彈簧，擊中獲大幅加速</p>
+        <p>球靠近瞬間按 <b>[空白鍵]</b> 格擋：獲得極速打擊感</p>
+        <button onclick="startGame()">接受挑戰</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const container = document.getElementById("game-container");
+    const floatText = document.getElementById("floating-text");
+    const menu = document.getElementById("menu");
+    
+    let score = 0, x, y, dx, dy, isRunning = false;
+    let ballRadius = 9, paddleHeight = 15, paddleWidth = 110, paddleX;
+    let rightPressed = false, leftPressed = false, stunFrames = 0;
+    let currentSpeed = 7.5, isSuper = false; 
+    const INITIAL_SPEED = 7.5, MAX_SPEED = 28;
+
+    const bRows = 8, bCols = 12, bW = 60, bH = 22, bP = 2;
+    let bricks = [];
+    const bumpers = [ { x: 0, y: 300, side: 'left' }, { x: 790, y: 300, side: 'right' } ]; // 彈簧位置修正
+    let particles = [];
+
+    function startGame() {
+        menu.style.display = "none";
+        isRunning = true;
+        resetGame();
+        requestAnimationFrame(gameLoop);
+    }
+
+    function resetGame() {
+        x = canvas.width / 2; y = canvas.height - 150;
+        currentSpeed = INITIAL_SPEED;
+        let angle = -Math.PI / 4; // 向上隨機發球
+        dx = Math.cos(angle) * currentSpeed;
+        dy = Math.sin(angle) * currentSpeed;
+        paddleX = (canvas.width - paddleWidth) / 2;
+        bricks = [];
+        for(let c=0; c<bCols; c++) {
+            bricks[c] = [];
+            for(let r=0; r<bRows; r++) bricks[c][r] = { x: 0, y: 0, status: 1 };
+        }
+        score = 0; particles = [];
+        document.getElementById("scoreDisplay").innerText = "分數: 0";
+    }
+
+    function showStatus(txt, color) {
+        floatText.innerText = txt; floatText.style.color = color;
+        floatText.classList.add("pop-text");
+        setTimeout(() => floatText.classList.remove("pop-text"), 500);
+    }
+
+    function screenShake(duration = 150) {
+        container.style.transform = `translate(${Math.random()*6-3}px, ${Math.random()*6-3}px)`;
+        setTimeout(() => container.style.transform = "translate(0, 0)", duration);
+    }
+
+    function createExplosion(px, py, color, count = 8) {
+        for(let i=0; i<count; i++) {
+            particles.push({
+                x: px, y: py,
+                vdx: (Math.random() - 0.5) * 8,
+                vdy: (Math.random() - 0.5) * 8,
+                radius: 2 + Math.random() * 2,
+                color: color,
+                life: 30
+            });
+        }
+    }
+
+    // 統一速度同步函式，解決忽快忽慢問題
+    function syncVelocity(factor) {
+        currentSpeed *= factor;
+        if (currentSpeed > MAX_SPEED) currentSpeed = MAX_SPEED;
+        if (currentSpeed < INITIAL_SPEED) currentSpeed = INITIAL_SPEED;
+        
+        let magnitude = Math.sqrt(dx*dx + dy*dy);
+        if (magnitude === 0) magnitude = INITIAL_SPEED;
+        dx = (dx / magnitude) * currentSpeed;
+        dy = (dy / magnitude) * currentSpeed;
+
+        const pct = Math.round((currentSpeed / INITIAL_SPEED) * 100);
+        document.getElementById("speedVal").innerText = `球速: ${pct}%`;
+    }
+
+    function updatePhysics() {
+        x += dx; y += dy;
+
+        // 1. 牆壁反彈 (加速 1.5%)
+        if (x + ballRadius > canvas.width) { dx = -Math.abs(dx); x = canvas.width - ballRadius; syncVelocity(1.015); createExplosion(x, y, "#00f2ff", 3); } 
+        else if (x - ballRadius < 0) { dx = Math.abs(dx); x = ballRadius; syncVelocity(1.015); createExplosion(x, y, "#00f2ff", 3); }
+
+        if (y - ballRadius < 0) { dy = Math.abs(dy); y = ballRadius; syncVelocity(1.015); createExplosion(x, y, "#00f2ff", 3); }
+
+        // 2. 接球判定 (軌跡掃描防止穿透)
+        const pTop = canvas.height - 40;
+        if (y + ballRadius > pTop && y < pTop + 20 && dy > 0) {
+            if (x > paddleX - 10 && x < paddleX + paddleWidth + 10) {
+                dy = -Math.abs(dy); // 確保向上飛
+                y = pTop - ballRadius; // 防止卡進擋板
+                
+                if(!isSuper) { syncVelocity(0.85); } // 普通接球降速 (緩衝機制)
+                isSuper = false;
+
+                let hitPos = (x - (paddleX + paddleWidth / 2)) / (paddleWidth / 2);
+                dx = hitPos * currentSpeed * 0.8;
+                dy = -Math.sqrt(Math.max(10, currentSpeed**2 - dx**2)); // 安全 dy
+            }
+        }
+
+        // 3. 彈簧判定復活 (大幅加速 20%)
+        bumpers.forEach(b => {
+            if (x + ballRadius > b.x && x - ballRadius < b.x + 10 && y + ballRadius > b.y && y - ballRadius < b.y + 150) {
+                dx = -dx; 
+                x += (b.side === 'left' ? 10 : -10); 
+                syncVelocity(1.20); 
+                showStatus("彈簧加速!", "#a033ff");
+                createExplosion(x, y, "#a033ff", 12);
+                screenShake(100);
+            }
+        });
+
+        // 4. 磚塊判定 (加速 2.5% + 碰撞阻力系統)
+        for(let c=0; c<bCols; c++) {
+            for(let r=0; r<bRows; r++) {
+                let b = bricks[c][r];
+                if(b.status === 1) {
+                    if(x + ballRadius > b.x && x - ballRadius < b.x + bW && y + ballRadius > b.y && y - ballRadius < b.y + bH) {
+                        dy = -dy; b.status = 0; score += 10;
+                        syncVelocity(1.025); // 磚塊加速
+                        if (currentSpeed > 18 && !isSuper) syncVelocity(0.98); // 高速時撞磚會有輕微空氣阻力
+                        document.getElementById("scoreDisplay").innerText = `分數: ${score}`;
+                        createExplosion(b.x + bW/2, b.y + bH/2, `hsl(${r * 30}, 70%, 50%)`, 6);
+                        return; // 每次只撞一個
+                    }
+                }
+            }
+        }
+
+        if (y > canvas.height) { alert("遊戲結束！分數: " + score); location.reload(); }
+    }
+
+    function gameLoop() {
+        if (!isRunning) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 1. 畫磚塊
+        for(let c=0; c<bCols; c++) {
+            for(let r=0; r<bRows; r++) {
+                if(bricks[c][r].status === 1) {
+                    let bx = c * (bW + bP) + 30; let by = r * (bH + bP) + 50;
+                    bricks[c][r].x = bx; bricks[c][r].y = by;
+                    ctx.fillStyle = `hsl(${r * 30}, 70%, 50%)`;
+                    ctx.fillRect(bx, by, bW, bH);
+                }
+            }
+        }
+
+        // 2. 畫彈簧 (紫色區域回歸！)
+        bumpers.forEach(b => {
+            ctx.fillStyle = "#a033ff";
+            ctx.shadowBlur = 10; ctx.shadowColor = "#a033ff";
+            ctx.fillRect(b.x, b.y, 10, 150);
+            ctx.shadowBlur = 0;
+        });
+
+        // 3. 畫粒子
+        particles.forEach((p, i) => {
+            p.x += p.vdx; p.y += p.vdy; p.life--;
+            if (p.life <= 0) particles.splice(i, 1);
+            else {
+                ctx.beginPath(); ctx.arc(p.x, p.y, p.radius, 0, Math.PI*2); ctx.fillStyle = p.color;
+                ctx.globalAlpha = p.life / 30; ctx.fill(); ctx.closePath(); ctx.globalAlpha = 1;
+            }
+        });
+
+        // 4. 畫擋板
+        ctx.fillStyle = stunFrames > 0 ? "#400" : (isSuper ? "#fff" : "#00f2ff");
+        ctx.fillRect(paddleX, canvas.height - 40, paddleWidth, paddleHeight);
+        if (stunFrames > 0) stunFrames--;
+
+        // 5. 畫球 (強力球發光)
+        ctx.beginPath(); ctx.arc(x, y, ballRadius, 0, Math.PI*2);
+        if (isSuper) { ctx.fillStyle = "#ff4757"; ctx.shadowBlur = 15; ctx.shadowColor = "#ff4757"; }
+        else { ctx.fillStyle = "#fff"; ctx.shadowBlur = 0; }
+        ctx.fill(); ctx.closePath(); ctx.shadowBlur = 0;
+
+        updatePhysics();
+
+        if (stunFrames <= 0) {
+            if(rightPressed && paddleX < canvas.width - paddleWidth) paddleX += 14;
+            else if(leftPressed && paddleX > 0) paddleX -= 14;
+        }
+
+        requestAnimationFrame(gameLoop);
+    }
+
+    // 輸入監聽
+    window.addEventListener("keydown", (e) => {
+        if(e.key === "ArrowRight") rightPressed = true;
+        if(e.key === "ArrowLeft") leftPressed = true;
+        if(e.code === "Space" && stunFrames <= 0) {
+            // 精準格擋判定窗口
+            if (y > canvas.height - 130 && y < canvas.height - 30 && dy > 0) {
+                isSuper = true;
+                syncVelocity(1.7); // Perfect 格擋：極速反彈
+                dy = -Math.abs(dy);
+                showStatus("PERFECT!!!", "#f1c40f");
+                screenShake(200); // Perfect 震動
+                createExplosion(x, y, "#f1c40f", 20); // 金色噴濺
+                score += 50;
+            } else {
+                stunFrames = 25; // MISS 僵直
+                showStatus("MISS!", "#ff4757");
+            }
+        }
+    });
+    window.addEventListener("keyup", (e) => {
+        if(e.key === "ArrowRight") rightPressed = false;
+        if(e.key === "ArrowLeft") leftPressed = false;
+    });
+</script>
+</body>
+</html>
